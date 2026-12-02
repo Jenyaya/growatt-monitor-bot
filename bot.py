@@ -1,5 +1,11 @@
 import os
+import random
 import requests
+
+try:
+    from quotes import QUOTES_BY_THEME
+except ImportError:
+    QUOTES_BY_THEME = {}
 
 API_TOKEN = os.environ["GROWATT_TOKEN"]
 DEVICE_SN = os.environ["GROWATT_SN"]
@@ -12,8 +18,26 @@ GRID_STATUSES = {1, 5, 6, 8, 9, 10, 11}
 HIGH_LOAD_THRESHOLD_W = 2500
 HIGH_LOAD_RESET_W = 1700
 
+# Налаштування біблійних цитат із файлу quotes.py:
+# Доступні теми: "light", "psalms", або None (щоб повністю вимкнути цитати)
+QUOTES_THEME = "light"
 
-def send_telegram(text, target_chat_id=None):
+
+def format_quote(category):
+    """Повертає відформатовану цитату для обраної теми або порожній рядок, якщо цитати вимкнено."""
+    if not QUOTES_THEME or QUOTES_THEME not in QUOTES_BY_THEME:
+        return ""
+    theme_dict = QUOTES_BY_THEME[QUOTES_THEME]
+    pool = theme_dict.get(category) or theme_dict.get("status") or []
+    if not pool:
+        return ""
+    return f"\n\n_{random.choice(pool)}_"
+
+
+def send_telegram(text, target_chat_id=None, quote_category=None):
+    if quote_category:
+        text = text + format_quote(quote_category)
+
     url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
     recipients = [target_chat_id] if target_chat_id else TG_CHAT_IDS
     for chat_id in recipients:
@@ -25,7 +49,7 @@ def send_telegram(text, target_chat_id=None):
             ).json()
             if not res.get("ok"):
                 print(f"Помилка Markdown для {chat_id}: {res}. Відправляю без розмітки...")
-                clean_text = text.replace("*", "").replace("`", "")
+                clean_text = text.replace("*", "").replace("`", "").replace("_", "")
                 res2 = requests.post(
                     url,
                     json={"chat_id": chat_id, "text": clean_text},
@@ -152,7 +176,7 @@ def main():
     last_err = "0"
     last_update_id = 0
     last_load_state = "normal"
-    last_charge_state = "unknown"  # "charging", "90_notified", "done", "idle"
+    last_charge_state = "unknown"
 
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r") as f:
@@ -174,35 +198,53 @@ def main():
 
     # 1. Сповіщення про критичні помилки інвертора / BMS
     if err_key != "0" and err_key != last_err:
-        send_telegram(f"🔥 *АВАРІЯ / ПОМИЛКА ІНВЕРТОРА!*\n{err_desc}\n\n{details_block}")
+        send_telegram(
+            f"🔥 *АВАРІЯ / ПОМИЛКА ІНВЕРТОРА!*\n{err_desc}\n\n{details_block}",
+            quote_category="warning",
+        )
     elif err_key == "0" and last_err != "0":
-        send_telegram(f"✅ *Помилку інвертора усунуто!* Робота в нормі.\n\n{details_block}")
+        send_telegram(
+            f"✅ *Помилку інвертора усунуто!* Робота в нормі.\n\n{details_block}",
+            quote_category="grid",
+        )
 
     # 2. Сповіщення при зміні режиму або першому запуску
     mode_changed = False
     if last_mode and current_mode != last_mode:
         mode_changed = True
         if current_mode == "battery":
-            send_telegram(f"🚨 *Зникла мережа! Інвертор перейшов на батарею.*\n\n{details_block}")
+            send_telegram(
+                f"🚨 *Зникла мережа! Інвертор перейшов на батарею.*\n\n{details_block}",
+                quote_category="battery",
+            )
             last_alert = 100
             last_charge_state = "idle"
         elif current_mode == "grid":
-            send_telegram(f"✅ *Мережа з'явилася! Інвертор працює від мережі.*\n\n{details_block}")
+            send_telegram(
+                f"✅ *Мережа з'явилася! Інвертор працює від мережі.*\n\n{details_block}",
+                quote_category="grid",
+            )
             last_alert = 100
             last_charge_state = "charging" if is_charging else "idle"
         else:
-            send_telegram(f"ℹ️ *Зміна режиму інвертора*\n\n{details_block}")
+            send_telegram(
+                f"ℹ️ *Зміна режиму інвертора*\n\n{details_block}",
+                quote_category="status",
+            )
     elif not last_mode:
         mode_changed = True
         state_ua = "від батареї 🔋" if current_mode == "battery" else "від мережі ⚡"
-        send_telegram(f"✅ *Моніторинг запущено.* Зараз інвертор працює {state_ua}.\n\n{details_block}")
+        send_telegram(
+            f"✅ *Моніторинг запущено.* Зараз інвертор працює {state_ua}.\n\n{details_block}",
+            quote_category="status",
+        )
 
-    # Окрема відповідь на команду 'статус' / '/status'
     if requester_chat_id and not mode_changed:
         state_ua = "від батареї 🔋" if current_mode == "battery" else "від мережі ⚡"
         send_telegram(
             f"📊 *Поточний стан:* інвертор працює {state_ua}.\n\n{details_block}",
             target_chat_id=requester_chat_id,
+            quote_category="status",
         )
 
     # 3. Контроль заряджання АКБ від мережі (досягнення 90% та завершення зарядки)
@@ -210,14 +252,19 @@ def main():
     if current_mode == "grid":
         if is_charging:
             if soc >= 90 and last_charge_state not in ("90_notified", "done"):
-                send_telegram(f"🔋 *Заряд АКБ досяг {soc}%!*\n\n{details_block}")
+                send_telegram(
+                    f"🔋 *Заряд АКБ досяг {soc}%!*\n\n{details_block}",
+                    quote_category="charge",
+                )
                 current_charge_state = "90_notified"
             elif soc < 88:
                 current_charge_state = "charging"
         else:
-            # Зарядка зупинилася, хоча раніше йшла (або сповіщали про 90%) і АКБ заряджена >= 90%
             if last_charge_state in ("charging", "90_notified") and soc >= 90:
-                send_telegram(f"✅ *Заряджання АКБ завершено ({soc}%)!* Інвертор зупинив зарядку.\n\n{details_block}")
+                send_telegram(
+                    f"✅ *Заряджання АКБ завершено ({soc}%)!* Інвертор зупинив зарядку.\n\n{details_block}",
+                    quote_category="charge",
+                )
                 current_charge_state = "done"
             elif soc < 88:
                 current_charge_state = "idle"
@@ -231,12 +278,14 @@ def main():
         if current_mode == "battery" and last_load_state != "battery_high":
             send_telegram(
                 f"🚨🆘 *КРИТИЧНЕ ПЕРЕВАНТАЖЕННЯ ВІД БАТАРЕЇ: {load_w} W!*\n"
-                f"Навантаження перевищило {threshold_kw} кВт під час роботи від АКБ — терміново вимкніть потужні прилади!\n\n{details_block}"
+                f"Навантаження перевищило {threshold_kw} кВт під час роботи від АКБ — терміново вимкніть потужні прилади!\n\n{details_block}",
+                quote_category="warning",
             )
             current_load_state = "battery_high"
         elif current_mode != "battery" and last_load_state == "normal":
             send_telegram(
-                f"⚠️⚡ *Високе навантаження будинку: {load_w} W* (понад {threshold_kw} кВт від мережі).\n\n{details_block}"
+                f"⚠️⚡ *Високе навантаження будинку: {load_w} W* (понад {threshold_kw} кВт від мережі).\n\n{details_block}",
+                quote_category="warning",
             )
             current_load_state = "grid_high"
     elif load_w <= HIGH_LOAD_RESET_W:
@@ -246,10 +295,16 @@ def main():
     current_alert = last_alert
     if current_mode == "battery":
         if soc < 30 and last_alert > 30:
-            send_telegram(f"🆘 *Критично низький заряд АКБ (менше 30%): {soc}%!*\n\n{details_block}")
+            send_telegram(
+                f"🆘 *Критично низький заряд АКБ (менше 30%): {soc}%!*\n\n{details_block}",
+                quote_category="warning",
+            )
             current_alert = 30
         elif soc < 50 and last_alert > 50:
-            send_telegram(f"⚠️ *Заряд АКБ впав нижче 50%: {soc}%*\n\n{details_block}")
+            send_telegram(
+                f"⚠️ *Заряд АКБ впав нижче 50%: {soc}%*\n\n{details_block}",
+                quote_category="warning",
+            )
             current_alert = 50
     elif soc >= 55:
         current_alert = 100
