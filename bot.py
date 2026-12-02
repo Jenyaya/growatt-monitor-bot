@@ -72,13 +72,12 @@ def get_inverter_status():
     url = "https://openapi.growatt.com/v1/device/storage/storage_last_data"
     headers = {"token": API_TOKEN}
     res = requests.post(url, headers=headers, data={"storage_sn": DEVICE_SN}, timeout=15).json()
-    
+
     if res.get("error_code") != 0:
         raise RuntimeError(f"Помилка Growatt API: {res.get('error_msg')} (код {res.get('error_code')})")
 
     data = res.get("data", {})
-        
-    #print("DEBUG SAFE RESPONSE:", {k: "***" if any(s in k.lower() for s in ("sn", "serial", "datalog")) else v for k, v in data.items()})
+    # print("DEBUG SAFE RESPONSE:", {k: "***" if any(s in k.lower() for s in ("sn", "serial", "datalog")) else v for k, v in data.items()})
 
     status = int(data.get("status", -1))
     status_text = data.get("SPF5000StatusText") or data.get("statusText", "")
@@ -90,7 +89,8 @@ def get_inverter_status():
             vac = round(float(val), 1)
             break
 
-    pac_in = float(data.get("pAcInPut", 0))
+    pac_in = int(float(data.get("pAcInPut", 0)))
+    charge_w = int(float(data.get("pAcCharge", 0)))
     soc = int(float(data.get("capacity", 0)))
     vbat = round(float(data.get("vBat", 0)), 2)
     load_w = int(float(data.get("outPutPower", 0)))
@@ -120,21 +120,29 @@ def get_inverter_status():
     else:
         mode = f"other_{status}"
 
-    # Якщо інвертор точно перейшов на батарею, але vGrid в API ще не обнулився — показуємо 0.0 V
     display_vac = 0.0 if mode == "battery" and pac_in == 0 else vac
+    display_grid_w = 0 if mode == "battery" else pac_in
+    is_charging = mode == "grid" and (charge_w > 50 or "charging" in status_lower)
 
-    line1 = f"🔋 Заряд АКБ: *{soc}%* ({vbat} V)"
-    line2 = f"🔌 Вхідна мережа: *{display_vac} V*"
-    line3 = f"⚡ Навантаження: *{load_w} W*"
-    line4 = f"📊 Статус: {status} ({status_text})"
-    details_block = f"{line1}\n{line2}\n{line3}\n{line4}"
+    lines = [
+        f"🔋 Заряд АКБ: *{soc}%* ({vbat} V)",
+    ]
+    if charge_w > 0:
+        lines.append(f"🔌 Заряджання АКБ: *+{charge_w} W*")
+    lines.append(f"🌐 Вхідна мережа: *{display_vac} V*")
+    if display_grid_w > 0:
+        lines.append(f"🏙 Споживання з міста: *{display_grid_w} W*")
+    lines.append(f"⚡ Навантаження будинку: *{load_w} W*")
+    lines.append(f"📊 Статус: {status} ({status_text})")
 
-    return mode, soc, load_w, details_block, err_key, err_desc
+    details_block = "\n".join(lines)
+
+    return mode, soc, load_w, is_charging, details_block, err_key, err_desc
 
 
 def main():
     try:
-        current_mode, soc, load_w, details_block, err_key, err_desc = get_inverter_status()
+        current_mode, soc, load_w, is_charging, details_block, err_key, err_desc = get_inverter_status()
     except Exception as e:
         send_telegram(f"🛠 *Збій моніторингу Growatt:*\n`{e}`")
         raise
@@ -144,6 +152,7 @@ def main():
     last_err = "0"
     last_update_id = 0
     last_load_state = "normal"
+    last_charge_state = "unknown"  # "charging", "90_notified", "done", "idle"
 
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r") as f:
@@ -158,6 +167,8 @@ def main():
                 last_update_id = int(parts[3])
             if len(parts) >= 5 and parts[4]:
                 last_load_state = parts[4]
+            if len(parts) >= 6 and parts[5]:
+                last_charge_state = parts[5]
 
     new_update_id, requester_chat_id = check_status_command(last_update_id)
 
@@ -174,9 +185,11 @@ def main():
         if current_mode == "battery":
             send_telegram(f"🚨 *Зникла мережа! Інвертор перейшов на батарею.*\n\n{details_block}")
             last_alert = 100
+            last_charge_state = "idle"
         elif current_mode == "grid":
             send_telegram(f"✅ *Мережа з'явилася! Інвертор працює від мережі.*\n\n{details_block}")
             last_alert = 100
+            last_charge_state = "charging" if is_charging else "idle"
         else:
             send_telegram(f"ℹ️ *Зміна режиму інвертора*\n\n{details_block}")
     elif not last_mode:
@@ -184,7 +197,7 @@ def main():
         state_ua = "від батареї 🔋" if current_mode == "battery" else "від мережі ⚡"
         send_telegram(f"✅ *Моніторинг запущено.* Зараз інвертор працює {state_ua}.\n\n{details_block}")
 
-    # Окрема відповідь на команду 'статус' / '/status', якщо не було авто-звіту про зміну режиму
+    # Окрема відповідь на команду 'статус' / '/status'
     if requester_chat_id and not mode_changed:
         state_ua = "від батареї 🔋" if current_mode == "battery" else "від мережі ⚡"
         send_telegram(
@@ -192,7 +205,26 @@ def main():
             target_chat_id=requester_chat_id,
         )
 
-    # 3. Контроль високого навантаження (> HIGH_LOAD_THRESHOLD_W)
+    # 3. Контроль заряджання АКБ від мережі (досягнення 90% та завершення зарядки)
+    current_charge_state = last_charge_state
+    if current_mode == "grid":
+        if is_charging:
+            if soc >= 90 and last_charge_state not in ("90_notified", "done"):
+                send_telegram(f"🔋 *Заряд АКБ досяг {soc}%!*\n\n{details_block}")
+                current_charge_state = "90_notified"
+            elif soc < 88:
+                current_charge_state = "charging"
+        else:
+            # Зарядка зупинилася, хоча раніше йшла (або сповіщали про 90%) і АКБ заряджена >= 90%
+            if last_charge_state in ("charging", "90_notified") and soc >= 90:
+                send_telegram(f"✅ *Заряджання АКБ завершено ({soc}%)!* Інвертор зупинив зарядку.\n\n{details_block}")
+                current_charge_state = "done"
+            elif soc < 88:
+                current_charge_state = "idle"
+    else:
+        current_charge_state = "idle"
+
+    # 4. Контроль високого навантаження будинку (> HIGH_LOAD_THRESHOLD_W)
     threshold_kw = f"{HIGH_LOAD_THRESHOLD_W / 1000:g}"
     current_load_state = last_load_state
     if load_w > HIGH_LOAD_THRESHOLD_W:
@@ -204,13 +236,13 @@ def main():
             current_load_state = "battery_high"
         elif current_mode != "battery" and last_load_state == "normal":
             send_telegram(
-                f"⚠️⚡ *Високе навантаження: {load_w} W* (понад {threshold_kw} кВт від мережі).\n\n{details_block}"
+                f"⚠️⚡ *Високе навантаження будинку: {load_w} W* (понад {threshold_kw} кВт від мережі).\n\n{details_block}"
             )
             current_load_state = "grid_high"
     elif load_w <= HIGH_LOAD_RESET_W:
         current_load_state = "normal"
 
-    # 4. Попередження при падінні заряду АКБ нижче 50% та 30%
+    # 5. Попередження при падінні заряду АКБ нижче 50% та 30%
     current_alert = last_alert
     if current_mode == "battery":
         if soc < 30 and last_alert > 30:
@@ -223,7 +255,9 @@ def main():
         current_alert = 100
 
     with open(STATE_FILE, "w") as f:
-        f.write(f"{current_mode}:{current_alert}:{err_key}:{new_update_id}:{current_load_state}")
+        f.write(
+            f"{current_mode}:{current_alert}:{err_key}:{new_update_id}:{current_load_state}:{current_charge_state}"
+        )
 
 
 if __name__ == "__main__":
