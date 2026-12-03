@@ -20,7 +20,7 @@ HIGH_LOAD_RESET_W = 1700
 
 # Налаштування біблійних цитат із файлу quotes.py:
 # Доступні теми: "light", "psalms", або None (щоб повністю вимкнути цитати)
-QUOTES_THEME = "light"
+QUOTES_THEME = "animals"
 
 
 def format_quote(category):
