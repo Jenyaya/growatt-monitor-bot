@@ -1,1 +1,1 @@
-grid:100:0:930972161:normal:charging
+grid:100:0:930972161:normal:90_notified
