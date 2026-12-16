@@ -23,7 +23,7 @@ HIGH_LOAD_THRESHOLD_W = 2500
 HIGH_LOAD_RESET_W = 1700
 
 # Налаштування цитат/анекдотів із файлу quotes.py: "light", "psalms", "animals", або None
-QUOTES_THEME = "light"
+QUOTES_THEME = "animals"
 
 KYIV_TZ = timezone(timedelta(hours=2))  # EET (взимку UTC+2, влітку UTC+3)
 
