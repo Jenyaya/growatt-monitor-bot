@@ -1,1 +1,1 @@
-battery:100:0:930972165:normal:idle
+battery:100:0:930972166:normal:idle
