@@ -1,6 +1,6 @@
 {
-  "current_mode": "battery",
-  "current_start": 1798616752,
+  "current_mode": "grid",
+  "current_start": 1798632101,
   "intervals": [
     {
       "mode": "battery",
@@ -231,6 +231,11 @@
       "mode": "grid",
       "start": 1798613454,
       "end": 1798616752
+    },
+    {
+      "mode": "battery",
+      "start": 1798616752,
+      "end": 1798632101
     }
   ],
   "last_weekly_report": "2026-W51"
