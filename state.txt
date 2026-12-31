@@ -1,1 +1,1 @@
-battery:100:0:930972172:grid_high:idle
+battery:100:0:930972172:normal:idle
